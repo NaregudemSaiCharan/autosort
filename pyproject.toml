@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autosort"
+version = "1.0.0"
+description = "Cross-platform background daemon and Tkinter GUI that automatically organizes your Downloads folder every hour."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+autosort = "download_sorter.cli:main"
+autosort-gui = "download_sorter.gui:launch_gui"
+download-sorter = "download_sorter.cli:main"
+download-sorter-gui = "download_sorter.gui:launch_gui"
+
+[tool.setuptools.packages.find]
+where = ["src"]

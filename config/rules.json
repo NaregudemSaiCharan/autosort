@@ -1,0 +1,57 @@
+{
+  "categories": {
+    "Images": [
+      ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp",
+      ".svg", ".ico", ".tiff", ".tif", ".heic", ".avif", ".raw"
+    ],
+    "Documents": [
+      ".pdf", ".doc", ".docx", ".txt", ".rtf", ".odt",
+      ".md", ".epub", ".pages", ".tex"
+    ],
+    "Spreadsheets": [
+      ".xls", ".xlsx", ".csv", ".tsv", ".ods", ".numbers"
+    ],
+    "Presentations": [
+      ".ppt", ".pptx", ".odp", ".key"
+    ],
+    "Videos": [
+      ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv",
+      ".webm", ".m4v", ".mpeg", ".mpg", ".3gp"
+    ],
+    "Audio": [
+      ".mp3", ".wav", ".flac", ".aac", ".ogg", ".m4a",
+      ".wma", ".opus", ".aiff"
+    ],
+    "Archives": [
+      ".zip", ".rar", ".7z", ".tar", ".gz", ".bz2",
+      ".xz", ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".zst"
+    ],
+    "Code": [
+      ".py", ".js", ".ts", ".jsx", ".tsx", ".java", ".c",
+      ".cpp", ".h", ".hpp", ".cs", ".go", ".rs", ".rb",
+      ".php", ".html", ".css", ".scss", ".json", ".yaml",
+      ".yml", ".xml", ".sql", ".sh", ".bash", ".toml", ".ini"
+    ],
+    "Executables": [
+      ".exe", ".msi", ".appimage", ".deb", ".rpm",
+      ".flatpak", ".snap", ".bin", ".run", ".apk"
+    ],
+    "DiskImages": [
+      ".iso", ".img", ".dmg", ".vhd", ".vmdk"
+    ],
+    "Fonts": [
+      ".ttf", ".otf", ".woff", ".woff2"
+    ],
+    "Data": [
+      ".parquet", ".sqlite", ".db", ".pkl", ".npy", ".npz"
+    ]
+  },
+  "fallback_category": "Other",
+  "ignore_extensions": [
+    ".crdownload", ".part", ".tmp", ".download", ".partial", ".opdownload"
+  ],
+  "ignore_names": [
+    ".DS_Store", "Thumbs.db", "desktop.ini"
+  ],
+  "min_file_age_seconds": 5
+}
