@@ -10,7 +10,8 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from .config import DEFAULT_CONFIG_PATH, DEFAULT_INTERVAL_SECONDS, SorterConfig, load_config
+from .autostart import disable_autostart, enable_autostart, get_autostart_status
+from .config import DEFAULT_CONFIG_PATH, DEFAULT_INTERVAL_SECONDS, SorterConfig, load_config, save_settings
 from .daemon import configure_logging, read_pid, start_background_process, stop_background_process
 from .organizer import sort_downloads
 
@@ -39,7 +40,7 @@ def launch_gui(
     target_dir: Path | None = None,
     config_path: Path | None = None,
     state_dir: Path | None = None,
-    interval_seconds: int = DEFAULT_INTERVAL_SECONDS,
+    interval_seconds: int | None = None,
 ) -> int:
     """Create and run the Download Sorter Tkinter desktop application."""
     tk, ttk, filedialog, messagebox, scrolledtext = _import_tk()
@@ -50,6 +51,7 @@ def launch_gui(
         target_dir=target_dir,
         interval_seconds=interval_seconds,
         state_dir=state_dir,
+        use_saved_settings=True,
     )
     configure_logging(initial_config.log_file, to_console=False)
 
@@ -71,6 +73,7 @@ def launch_gui(
     dir_var = tk.StringVar(value=str(initial_config.target_dir))
     interval_min_var = tk.IntVar(value=max(1, round(initial_config.interval_seconds / 60)))
     dry_run_var = tk.BooleanVar(value=False)
+    autostart_var = tk.BooleanVar(value=get_autostart_status().enabled)
     status_var = tk.StringVar(value="STOPPED")
     feedback_var = tk.StringVar(value="Ready.")
     sorting_busy = False
@@ -138,6 +141,34 @@ def launch_gui(
         text="Dry run (preview without moving files)",
         variable=dry_run_var,
     ).grid(row=1, column=1, sticky=tk.E, pady=4)
+
+    def on_toggle_autostart() -> None:
+        want_enabled = autostart_var.get()
+        try:
+            if want_enabled:
+                cfg = current_config()
+                auto = enable_autostart(
+                    cfg,
+                    config_path=resolved_config_path,
+                    dry_run=dry_run_var.get(),
+                )
+                feedback_var.set(f"Auto-start ENABLED ({auto.mechanism}) — {auto.detail}")
+            else:
+                auto = disable_autostart(state_dir=initial_config.state_dir)
+                feedback_var.set(f"Auto-start DISABLED — {auto.detail}")
+        except Exception as exc:
+            autostart_var.set(get_autostart_status().enabled)
+            messagebox.showerror("Auto-Start Error", str(exc))
+            feedback_var.set(f"Auto-start update failed: {exc}")
+        root.after(200, lambda: (refresh_status(), refresh_logs()))
+
+    autostart_check = ttk.Checkbutton(
+        settings_frame,
+        text="Auto-run on login / reboot (one-time setup)",
+        variable=autostart_var,
+        command=on_toggle_autostart,
+    )
+    autostart_check.grid(row=2, column=0, columnspan=3, sticky=tk.W, pady=(6, 0))
 
     # Action buttons
     actions = ttk.Frame(dash_tab)
@@ -235,11 +266,18 @@ def launch_gui(
 
     def refresh_status() -> None:
         pid = read_pid(initial_config.pid_file)
+        auto = get_autostart_status()
+        autostart_var.set(auto.enabled)
         if pid is not None:
-            status_var.set(f"RUNNING (PID {pid})")
+            status_var.set(f"RUNNING (PID {pid})" + (" • AUTO" if auto.enabled else ""))
             status_label.configure(style="Running.TLabel")
             start_btn.configure(state=tk.DISABLED)
             stop_btn.configure(state=tk.NORMAL)
+        elif auto.enabled:
+            status_var.set("AUTO-START ON")
+            status_label.configure(style="Running.TLabel")
+            start_btn.configure(state=tk.NORMAL)
+            stop_btn.configure(state=tk.DISABLED)
         else:
             status_var.set("STOPPED")
             status_label.configure(style="Stopped.TLabel")
@@ -249,6 +287,7 @@ def launch_gui(
     def on_start() -> None:
         try:
             cfg = current_config()
+            save_settings(cfg, config_path=resolved_config_path, dry_run=dry_run_var.get())
             pid = start_background_process(
                 cfg,
                 config_path=resolved_config_path,

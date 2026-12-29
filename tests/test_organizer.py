@@ -13,7 +13,13 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from download_sorter.config import get_default_state_dir, load_config  # noqa: E402
+from download_sorter.autostart import (  # noqa: E402
+    render_launchd_plist,
+    render_systemd_unit,
+    render_xdg_desktop,
+)
+from download_sorter.cli import build_parser  # noqa: E402
+from download_sorter.config import get_default_state_dir, load_config, save_settings  # noqa: E402
 from download_sorter.daemon import DownloadSorterDaemon, is_pid_running, read_pid  # noqa: E402
 from download_sorter.organizer import sort_downloads, unique_destination  # noqa: E402
 
@@ -135,6 +141,45 @@ class TestOrganizer(unittest.TestCase):
 
         pid_file.write_text("not-a-pid", encoding="utf-8")
         self.assertIsNone(read_pid(pid_file))
+
+    def test_compound_extension_collision_naming(self) -> None:
+        archives = self.downloads / "Archives"
+        archives.mkdir()
+        (archives / "backup.tar.gz").write_text("existing", encoding="utf-8")
+        dest = unique_destination(archives, "backup.tar.gz")
+        self.assertEqual(dest.name, "backup (1).tar.gz")
+
+    def test_settings_persistence_roundtrip(self) -> None:
+        cfg = load_config(target_dir=self.downloads, interval_seconds=900, state_dir=self.state_dir)
+        settings_path = save_settings(cfg, dry_run=True)
+        self.assertTrue(settings_path.is_file())
+
+        reloaded = load_config(state_dir=self.state_dir, use_saved_settings=True)
+        self.assertEqual(reloaded.target_dir, self.downloads.resolve())
+        self.assertEqual(reloaded.interval_seconds, 900)
+
+    def test_autostart_renderers_and_cli_commands(self) -> None:
+        cfg = load_config(target_dir=self.downloads, interval_seconds=1800, state_dir=self.state_dir)
+        unit = render_systemd_unit(cfg)
+        self.assertIn("WantedBy=default.target", unit)
+        self.assertIn("download_sorter start", unit)
+        self.assertIn("1800", unit)
+
+        desktop = render_xdg_desktop(cfg)
+        self.assertIn("[Desktop Entry]", desktop)
+        self.assertIn("X-GNOME-Autostart-enabled=true", desktop)
+
+        plist = render_launchd_plist(cfg)
+        self.assertIn("<key>RunAtLoad</key>", plist)
+        self.assertIn("com.downloadsorter.agent", plist)
+
+        parser = build_parser()
+        enable_args = parser.parse_args(["enable", "--dir", str(self.downloads), "--interval", "1800"])
+        self.assertEqual(enable_args.command, "enable")
+        self.assertEqual(enable_args.interval, 1800)
+
+        disable_args = parser.parse_args(["disable"])
+        self.assertEqual(disable_args.command, "disable")
 
 
 if __name__ == "__main__":

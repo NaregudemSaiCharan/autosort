@@ -7,7 +7,8 @@ import sys
 from collections import deque
 from pathlib import Path
 
-from .config import DEFAULT_INTERVAL_SECONDS, load_config
+from .autostart import disable_autostart, enable_autostart, get_autostart_status
+from .config import DEFAULT_INTERVAL_SECONDS, load_config, save_settings
 from .daemon import (
     DownloadSorterDaemon,
     configure_logging,
@@ -64,8 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     start_p.add_argument(
         "--interval",
         type=int,
-        default=DEFAULT_INTERVAL_SECONDS,
-        help=f"Interval between sorts in seconds (default: {DEFAULT_INTERVAL_SECONDS}).",
+        default=None,
+        help=f"Interval between sorts in seconds (default: saved setting or {DEFAULT_INTERVAL_SECONDS}).",
     )
     start_p.add_argument(
         "--background",
@@ -78,6 +79,24 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=argparse.SUPPRESS,
     )
+
+    enable_p = subparsers.add_parser(
+        "enable",
+        help="One-time setup: enable auto-start on boot/login and start immediately.",
+    )
+    _add_common_args(enable_p)
+    enable_p.add_argument(
+        "--interval",
+        type=int,
+        default=None,
+        help=f"Interval between sorts in seconds (default: saved setting or {DEFAULT_INTERVAL_SECONDS}).",
+    )
+
+    disable_p = subparsers.add_parser(
+        "disable",
+        help="Disable auto-start on boot/login and stop the daemon.",
+    )
+    disable_p.add_argument("--state-dir", type=Path, default=None)
 
     stop_p = subparsers.add_parser("stop", help="Stop the background daemon.")
     stop_p.add_argument("--state-dir", type=Path, default=None)
@@ -96,8 +115,8 @@ def build_parser() -> argparse.ArgumentParser:
     gui_p.add_argument(
         "--interval",
         type=int,
-        default=DEFAULT_INTERVAL_SECONDS,
-        help=f"Default interval in seconds (default: {DEFAULT_INTERVAL_SECONDS}).",
+        default=None,
+        help=f"Default interval in seconds (default: saved setting or {DEFAULT_INTERVAL_SECONDS}).",
     )
 
     return parser
@@ -126,11 +145,40 @@ def main(argv: list[str] | None = None) -> int:
             config_path=args.config,
             target_dir=args.dir,
             state_dir=args.state_dir,
+            use_saved_settings=True,
         )
         configure_logging(config.log_file, verbose=args.verbose, to_console=True)
         report = sort_downloads(config, dry_run=args.dry_run)
         print(report.summary(dry_run=args.dry_run))
         return 1 if report.errors else 0
+
+    if args.command == "enable":
+        config = load_config(
+            config_path=args.config,
+            target_dir=args.dir,
+            interval_seconds=args.interval,
+            state_dir=args.state_dir,
+            use_saved_settings=True,
+        )
+        try:
+            auto = enable_autostart(config, config_path=args.config, dry_run=args.dry_run)
+        except Exception as exc:
+            print(f"Failed to enable auto-start: {exc}", file=sys.stderr)
+            return 1
+        print(
+            f"Auto-start ENABLED ({auto.mechanism}).\n"
+            f"Detail:   {auto.detail}\n"
+            f"Watching: {config.target_dir} every {config.interval_seconds}s\n"
+            f"Log file: {config.log_file}"
+        )
+        if auto.location is not None:
+            print(f"Unit:     {auto.location}")
+        return 0
+
+    if args.command == "disable":
+        auto = disable_autostart(state_dir=args.state_dir)
+        print(f"Auto-start DISABLED ({auto.mechanism}). {auto.detail}")
+        return 0
 
     if args.command == "start":
         config = load_config(
@@ -138,7 +186,10 @@ def main(argv: list[str] | None = None) -> int:
             target_dir=args.dir,
             interval_seconds=args.interval,
             state_dir=args.state_dir,
+            use_saved_settings=True,
         )
+        if args.dir is not None or args.interval is not None or args.config is not None:
+            save_settings(config, config_path=args.config, dry_run=args.dry_run)
         if args.background:
             try:
                 pid = start_background_process(
@@ -176,12 +227,18 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "status":
+        config = load_config(state_dir=args.state_dir, use_saved_settings=True)
         pid = read_pid(config.pid_file)
+        auto = get_autostart_status()
         if pid is not None:
             print(f"RUNNING (PID {pid})")
-            print(f"Log file: {config.log_file}")
-            return 0
-        print("STOPPED")
+        else:
+            print("STOPPED")
+        print(f"Auto-start on boot/login: {'ENABLED' if auto.enabled else 'DISABLED'} ({auto.mechanism})")
+        if auto.detail:
+            print(f"Auto-start detail: {auto.detail}")
+        print(f"Watching: {config.target_dir} every {config.interval_seconds}s")
+        print(f"Log file: {config.log_file}")
         return 0
 
     if args.command == "logs":

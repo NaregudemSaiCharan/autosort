@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
@@ -238,4 +239,8 @@ def stop_background_process(pid_file: Path) -> bool:
             os.kill(pid, signal.SIGTERM)
     else:
         os.kill(pid, signal.SIGTERM)
+
+    deadline = time.time() + 3.0
+    while time.time() < deadline and is_pid_running(pid):
+        time.sleep(0.05)
     return True

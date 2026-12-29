@@ -49,14 +49,21 @@ def resolve_category(file_path: Path, config: SorterConfig, ext_map: dict[str, s
 
 
 def unique_destination(dest_dir: Path, filename: str) -> Path:
-    """Return a non-colliding path inside dest_dir."""
+    """Return a non-colliding path inside dest_dir, preserving compound extensions."""
     candidate = dest_dir / filename
     if not candidate.exists():
         return candidate
 
     path_obj = Path(filename)
-    stem = path_obj.stem
-    suffix = path_obj.suffix
+    suffixes = path_obj.suffixes
+    if len(suffixes) >= 2 and suffixes[-2].lower() == ".tar":
+        compound_suffix = "".join(suffixes[-2:])
+        stem = filename[: -len(compound_suffix)]
+        suffix = compound_suffix
+    else:
+        stem = path_obj.stem
+        suffix = path_obj.suffix
+
     counter = 1
     while True:
         candidate = dest_dir / f"{stem} ({counter}){suffix}"

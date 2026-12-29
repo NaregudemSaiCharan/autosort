@@ -95,27 +95,35 @@ Default state & log locations:
 - **macOS:** `~/Library/Application Support/download-sorter/`
 - **Windows:** `%LOCALAPPDATA%\download-sorter\`
 
-## Auto-Start on Login
+## Auto-Start on Login / Reboot (One-Time Setup)
 
-### Linux (`systemd` user service)
+Enable once and it persists across reboots (Linux `systemd --user` with XDG autostart fallback, macOS `launchd`, Windows Task Scheduler). Your chosen folder and interval are saved in `settings.json`.
+
+**Linux / macOS:**
 ```bash
-./scripts/install_systemd_service.sh
-systemctl --user daemon-reload
-systemctl --user enable --now download-sorter.service
+# One-time enable (auto-runs now and after every reboot)
+./scripts/run_sorter.sh enable
+
+# Optional: custom folder and interval (e.g. every 30 min)
+./scripts/run_sorter.sh enable --dir ~/Downloads --interval 1800
+
+# Check status (shows running PID and auto-start state)
+./scripts/run_sorter.sh status
+
+# Disable auto-start and stop
+./scripts/run_sorter.sh disable
 ```
 
-### macOS (`launchd` LaunchAgent)
-```bash
-./scripts/install_macos_launchd.sh
-launchctl load -w ~/Library/LaunchAgents/com.downloadsorter.agent.plist
+**Windows (PowerShell / CMD):**
+```bat
+scripts\run_sorter.bat enable
+scripts\run_sorter.bat status
+scripts\run_sorter.bat disable
 ```
 
-### Windows (Task Scheduler)
-Run in PowerShell:
-```powershell
-.\scripts\install_windows_task.ps1
-Start-ScheduledTask -TaskName 'DownloadSorterDaemon'
-```
+You can also toggle **"Auto-run on login / reboot (one-time setup)"** directly in the desktop GUI (`./scripts/run_gui.sh` or `scripts\run_gui.bat`).
+
+The helper scripts (`./scripts/install_systemd_service.sh`, `./scripts/install_macos_launchd.sh`, `.\scripts\install_windows_task.ps1`) are also available.
 
 ## Customizing Categories
 
