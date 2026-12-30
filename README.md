@@ -1,151 +1,165 @@
-# AutoSort (Download Sorter)
+# AutoSort
 
-A **cross-platform** (Linux, macOS, Windows), zero-dependency Python application that automatically organizes your `Downloads` folder into category subfolders and runs in the background every **1 hour** using a daemon thread. Includes both a **CLI** and a **Tkinter desktop UI**.
+A **cross-platform** (Windows, macOS, Linux) desktop application, background daemon, and CLI that automatically organizes **multiple selected folders** into clean category or date subfolders—no manual cleanup required.
+
+## Download & Run (No Python Required)
+
+AutoSort ships as a standalone downloadable application for every major OS:
+
+| OS | Downloadable File | How to Run |
+| --- | --- | --- |
+| **Windows (x64)** | `AutoSort-windows-x86_64.exe` | Double-click to open the app (no Python or console needed). |
+| **macOS (Apple Silicon)** | `AutoSort-macos-arm64.dmg` or `.zip` | Open the `.dmg` and drag `AutoSort.app` to `Applications` (or unzip `.zip`). |
+| **Linux (x64)** | `AutoSort-linux-x86_64` or `.tar.gz` | `chmod +x AutoSort-linux-x86_64 && ./AutoSort-linux-x86_64` (or run `./install-desktop.sh` from the `.tar.gz` to add it to your app launcher). |
+
+> **Where to get downloads:** Open the repository's **Releases** page on GitHub (or run the **Build & Release Standalone Apps** workflow from the **Actions** tab to download fresh builds for all 3 OSes immediately).
+>
+> **Creating a new release (maintainers):**
+> ```bash
+> git tag v2.0.0
+> git push origin v2.0.0
+> ```
+> GitHub Actions (`.github/workflows/release.yml`) automatically runs tests, builds native standalone executables on **Ubuntu, Windows, and macOS**, smoke-tests each binary, generates `SHA256SUMS.txt`, and publishes them to the GitHub Release.
+>
+> **Building locally for your current OS:**
+> ```bash
+> python3 -m pip install pyinstaller pillow
+> python3 scripts/build_app.py
+> ```
+> Outputs are written to `release-dist/` alongside a SHA-256 checksum file.
+
+*Note on unsigned binaries:* Because builds are not code-signed with paid developer certificates yet, Windows SmartScreen may show *"More info -> Run anyway"*, and macOS Gatekeeper may require right-click -> **Open** on first launch.
+
+---
 
 ## Features
 
-- **Cross-platform:** Works on **Linux**, **macOS**, and **Windows** with OS-appropriate state/log directories, detached daemon launching, and PID checks.
-- **Zero external dependencies:** Uses only the Python standard library (Python 3.10+).
-- **Automatic subfolder creation:** Creates category folders inside `Downloads` (`Images`, `Documents`, `Spreadsheets`, `Presentations`, `Videos`, `Audio`, `Archives`, `Code`, `Executables`, `DiskImages`, `Fonts`, `Data`, and `Other`) only when needed.
-- **Safe sorting:**
-  - Processes only top-level files—existing subfolders are never touched.
-  - Skips hidden files, symlinks, incomplete downloads (`.crdownload`, `.part`, `.tmp`, `.download`, etc.), and files modified within the last 5 seconds.
-  - Supports compound extensions like `.tar.gz` and `.tar.bz2`.
-  - Avoids overwriting files by appending ` (1)`, ` (2)`, etc. on filename collisions.
-- **Hourly daemon thread:** Runs immediately on start, then repeats every `3600` seconds on a Python daemon thread (`threading.Thread(..., daemon=True)`).
-- **Desktop GUI (Tkinter):** Browse folder, set interval, preview with dry run, Start/Stop the background daemon, trigger **Sort Now**, inspect live logs, and open `config/rules.json`.
+- **Multi-Folder Selection:** Watch and organize as many folders as you want (`Downloads`, `Desktop`, `Documents`, `Pictures`, or any custom path). Enable/pause individual folders anytime without losing their settings.
+- **Per-Folder Sort Modes & Options:**
+  - `Category folders` (`Images/`, `Documents/`, `Archives/`, ...)
+  - `Date (YYYY/MM)` (`2026/12/`)
+  - `Category / YYYY-MM` (`Images/2026-12/`)
+  - Optional custom **destination folder** (sort files from Folder A into Folder B)
+  - Per-folder extra **ignore glob patterns** and **minimum file age** override
+- **Interactive Dry-Run Preview:** Inspect every proposed move, new folder, duplicate, and skipped file (with reasons) in a structured preview dialog—then click **Apply Changes Now** when satisfied.
+- **Undo & Move History:** Every real sort pass creates an undoable batch in `history.json`. Restore files safely (never overwriting newer files) and automatically remove empty subfolders created by that batch.
+- **Visual Sorting Rules Editor:** Add, edit, or delete categories, extensions, fallback folder, minimum file age, ignored filenames, and ignore glob patterns directly in the desktop UI (no manual JSON editing needed).
+- **Duplicate Detection:** Choose between:
+  - `Rename with (1), (2)...` (default)
+  - `Skip identical files` (SHA-256 verified)
+  - `Move identical to Duplicates/` (SHA-256 verified)
+- **Smart Safety Guards:**
+  - Only processes top-level regular files; existing subfolders and symlinks are never touched.
+  - Skips hidden files, incomplete downloads (`.crdownload`, `.part`, `.tmp`, `.download`, `.partial`, `.opdownload`), Office/LibreOffice lock files (`~$*`, `.~lock.*#`), system files (`.DS_Store`, `Thumbs.db`, `desktop.ini`), and recently modified files.
+  - Supports compound extensions (`.tar.gz`, `.tar.bz2`, `.tar.xz`).
+  - Isolates errors per folder so one unplugged drive never stops sorting other folders.
+  - Atomic JSON writes protect `settings.json`, `history.json`, `stats.json`, and `rules.json`.
+- **Clean Empty Folders:** One-click tool to remove empty category/date subfolders without touching hidden directories or your root folders.
+- **Export / Import Backups:** Save and restore your entire folder list, schedule, preferences, and custom rules as a single JSON backup file.
+- **Live Dashboard & Optional Notifications:** Track active folders, total files organized, last run time, next scheduled run countdown, and opt-in native OS notifications (`notify-send`, `osascript`, Windows toast).
+- **One-Time Auto-Start on Login / Reboot:** Works for **both standalone downloaded executables and Python source installs** (`systemd --user` / XDG autostart on Linux, `launchd` on macOS, Task Scheduler on Windows).
+- **Zero External Runtime Dependencies:** Uses only the Python standard library and Tkinter (PyInstaller + Pillow are build-time only).
+
+---
+
+## Running from Source (Optional)
+
+Requires Python 3.10+ (and system Tk package for the desktop GUI: `sudo pacman -S tk`, `sudo apt install python3-tk`, `sudo dnf install python3-tkinter`, or `brew install python-tk`).
+
+```bash
+# Desktop GUI
+./scripts/run_gui.sh          # Linux / macOS
+scripts\run_gui.bat           # Windows
+```
+
+### CLI Commands
+
+Both the standalone executable (`AutoSort`) and source launcher (`./scripts/run_sorter.sh` / `scripts\run_sorter.bat`) support the full CLI (launching with **no arguments** opens the desktop GUI):
+
+```bash
+# Manage selected folders
+autosort folders add ~/Downloads
+autosort folders add ~/Desktop --mode date
+autosort folders add ~/Work/Inbox --mode category_date --dest ~/Work/Sorted
+autosort folders list
+autosort folders disable ~/Desktop
+autosort folders enable ~/Desktop
+autosort folders remove ~/Desktop
+
+# Preview & sort all enabled folders
+autosort run-once --dry-run
+autosort run-once
+
+# Or pass folders ad-hoc (repeatable)
+autosort run-once --dir ~/Downloads --dir ~/Desktop
+
+# Background daemon & one-time auto-start on login/reboot
+autosort start --background
+autosort enable               # persist across reboots and start now
+autosort status
+autosort logs
+autosort stop
+autosort disable
+
+# Undo, history, cleanup, and backups
+autosort history
+autosort undo --dry-run
+autosort undo
+autosort clean-empty --dry-run
+autosort export-config ~/autosort-backup.json
+autosort import-config ~/autosort-backup.json
+```
+
+Default state, rules, history, and log locations:
+- **Linux:** `~/.local/state/download-sorter/` (or `$XDG_STATE_HOME/download-sorter/`)
+- **macOS:** `~/Library/Application Support/download-sorter/`
+- **Windows:** `%LOCALAPPDATA%\download-sorter\`
+
+---
 
 ## Project Structure
 
 ```text
 .
 ├── .github/workflows/
-│   └── tests.yml                   # CI matrix: Ubuntu, macOS, Windows
+│   ├── release.yml               # Builds standalone Windows, macOS & Linux apps
+│   └── tests.yml                 # CI tests on Ubuntu, macOS, Windows
+├── assets/
+│   ├── autosort.icns             # macOS app icon
+│   ├── autosort.ico              # Windows app icon
+│   └── autosort.png              # Linux / Tk window icon
 ├── config/
-│   └── rules.json                  # Editable extension -> folder rules
+│   └── rules.json                # Default extension -> category rules
+├── packaging/
+│   ├── autosort.spec             # Cross-platform PyInstaller spec
+│   └── entry.py                  # Standalone executable entry point
 ├── scripts/
-│   ├── install_macos_launchd.sh    # macOS LaunchAgent installer
-│   ├── install_systemd_service.sh  # Linux systemd user service installer
-│   ├── install_windows_task.ps1    # Windows Task Scheduler installer
-│   ├── run_gui.bat                 # Windows GUI launcher
-│   ├── run_gui.sh                  # Linux/macOS GUI launcher
-│   ├── run_sorter.bat              # Windows CLI launcher
-│   └── run_sorter.sh               # Linux/macOS CLI launcher
+│   ├── build_app.py              # Build, smoke-test & package OS release files
+│   ├── generate_icons.py         # Regenerate PNG / ICO / ICNS icons
+│   ├── install_macos_launchd.sh
+│   ├── install_systemd_service.sh
+│   ├── install_windows_task.ps1
+│   ├── run_gui.bat / run_gui.sh
+│   └── run_sorter.bat / run_sorter.sh
 ├── src/download_sorter/
 │   ├── __init__.py
-│   ├── __main__.py                 # Enables `python -m download_sorter`
-│   ├── cli.py                      # CLI commands (run-once, start, stop, status, logs, gui)
-│   ├── config.py                   # Cross-platform paths & rules loader
-│   ├── daemon.py                   # Daemon thread scheduler & cross-platform PID control
-│   ├── gui.py                      # Tkinter desktop UI
-│   └── organizer.py                # Safe file-sorting engine
-├── tests/
-│   └── test_organizer.py           # Unit tests
-├── .gitignore
-├── LICENSE                         # MIT License
-└── pyproject.toml
+│   ├── __main__.py
+│   ├── autostart.py              # Login/reboot persistence (source & frozen)
+│   ├── cli.py                    # CLI + no-arg GUI launch
+│   ├── config.py                 # Multi-folder rules, migration & backups
+│   ├── daemon.py                 # Hourly daemon thread & PID control
+│   ├── gui.py                    # Tkinter 4-tab desktop application
+│   ├── history.py                # Undo batches, empty-folder cleanup & stats
+│   ├── organizer.py              # Safe multi-folder sorting & duplicate engine
+│   └── runtime.py                # Frozen-app paths, env cleanup & notifications
+└── tests/
+    └── test_organizer.py         # Unit test suite
 ```
-
-## Desktop UI (Tkinter)
-
-Tkinter is part of Python, though some platforms need the system Tk package:
-- **Linux (CachyOS / Arch):** `sudo pacman -S tk`
-- **Linux (Debian / Ubuntu):** `sudo apt install python3-tk`
-- **Linux (Fedora):** `sudo dnf install python3-tkinter`
-- **macOS (Homebrew):** `brew install python-tk`
-- **Windows:** Included with the official `python.org` installer (check *"tcl/tk and IDLE"*).
-
-Launch the GUI:
-- **Linux / macOS:** `./scripts/run_gui.sh`
-- **Windows:** `scripts\run_gui.bat`
-
-Closing the window does **not** stop the background daemon once started.
-
-## Quick Start (CLI)
-
-**Linux / macOS:**
-```bash
-# Preview what would be moved
-./scripts/run_sorter.sh run-once --dry-run
-
-# Sort once right now
-./scripts/run_sorter.sh run-once
-
-# Start in the background (runs immediately, then every 1 hour)
-./scripts/run_sorter.sh start --background
-
-# Check status, view logs, or stop
-./scripts/run_sorter.sh status
-./scripts/run_sorter.sh logs
-./scripts/run_sorter.sh stop
-```
-
-**Windows (PowerShell / CMD):**
-```bat
-scripts\run_sorter.bat run-once --dry-run
-scripts\run_sorter.bat run-once
-scripts\run_sorter.bat start --background
-scripts\run_sorter.bat status
-scripts\run_sorter.bat logs
-scripts\run_sorter.bat stop
-```
-
-Default state & log locations:
-- **Linux:** `~/.local/state/download-sorter/` (or `$XDG_STATE_HOME/download-sorter/`)
-- **macOS:** `~/Library/Application Support/download-sorter/`
-- **Windows:** `%LOCALAPPDATA%\download-sorter\`
-
-## Auto-Start on Login / Reboot (One-Time Setup)
-
-Enable once and it persists across reboots (Linux `systemd --user` with XDG autostart fallback, macOS `launchd`, Windows Task Scheduler). Your chosen folder and interval are saved in `settings.json`.
-
-**Linux / macOS:**
-```bash
-# One-time enable (auto-runs now and after every reboot)
-./scripts/run_sorter.sh enable
-
-# Optional: custom folder and interval (e.g. every 30 min)
-./scripts/run_sorter.sh enable --dir ~/Downloads --interval 1800
-
-# Check status (shows running PID and auto-start state)
-./scripts/run_sorter.sh status
-
-# Disable auto-start and stop
-./scripts/run_sorter.sh disable
-```
-
-**Windows (PowerShell / CMD):**
-```bat
-scripts\run_sorter.bat enable
-scripts\run_sorter.bat status
-scripts\run_sorter.bat disable
-```
-
-You can also toggle **"Auto-run on login / reboot (one-time setup)"** directly in the desktop GUI (`./scripts/run_gui.sh` or `scripts\run_gui.bat`).
-
-The helper scripts (`./scripts/install_systemd_service.sh`, `./scripts/install_macos_launchd.sh`, `.\scripts\install_windows_task.ps1`) are also available.
-
-## Customizing Categories
-
-Edit [config/rules.json](config/rules.json) to add or change extensions, ignored files, `fallback_category`, or `min_file_age_seconds`.
 
 ## Running Tests
 
 ```bash
 python3 -m unittest discover -s tests -v
-```
-
-GitHub Actions automatically runs this test suite on **Ubuntu, macOS, and Windows** (Python 3.10, 3.12, and 3.13).
-
-## Pushing to GitHub
-
-```bash
-git init
-git add .
-git commit -m "Initial commit: cross-platform Download Sorter"
-git branch -M main
-git remote add origin https://github.com/<your-username>/<your-repo>.git
-git push -u origin main
 ```
 
 ## License

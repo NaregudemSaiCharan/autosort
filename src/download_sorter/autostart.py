@@ -1,4 +1,4 @@
-"""Cross-platform one-time auto-start management (survives reboots)."""
+"""Cross-platform one-time auto-start management (source and standalone executables)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from xml.sax.saxutils import escape as xml_escape
 
-from .config import PROJECT_ROOT, SorterConfig, save_settings
+from .config import DEFAULT_STATE_DIR, SorterConfig, save_settings
 from .daemon import start_background_process, stop_background_process
+from .runtime import (
+    PROJECT_ROOT,
+    clean_subprocess_env,
+    executable_path,
+    is_frozen,
+)
 
 SERVICE_NAME = "download-sorter.service"
 LAUNCHD_LABEL = "com.downloadsorter.agent"
@@ -33,6 +39,11 @@ def _src_dir() -> Path:
     return PROJECT_ROOT / "src"
 
 
+def _ps_quote(value: str) -> str:
+    """Escape a value safely as a PowerShell single-quoted literal."""
+    return "'" + value.replace("'", "''") + "'"
+
+
 def _systemd_service_path() -> Path:
     xdg_config = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg_config) if xdg_config else Path.home() / ".config"
@@ -49,22 +60,17 @@ def _launchd_plist_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / f"{LAUNCHD_LABEL}.plist"
 
 
-def _sorter_args(
+def _sorter_cli_args(
     config: SorterConfig,
     config_path: Path | None = None,
     dry_run: bool = False,
 ) -> list[str]:
+    """Build AutoSort CLI args that dynamically reload all selected folders from settings.json."""
     args = [
-        sys.executable,
-        "-m",
-        "download_sorter",
         "start",
-        "--dir",
-        str(config.target_dir),
-        "--interval",
-        str(config.interval_seconds),
         "--state-dir",
         str(config.state_dir),
+        "--use-saved-settings",
         "--no-console",
     ]
     if config_path is not None:
@@ -74,6 +80,23 @@ def _sorter_args(
     return args
 
 
+def _sorter_args(
+    config: SorterConfig,
+    config_path: Path | None = None,
+    dry_run: bool = False,
+) -> list[str]:
+    cli_args = _sorter_cli_args(config, config_path=config_path, dry_run=dry_run)
+    if is_frozen():
+        return [executable_path(), *cli_args]
+    return [sys.executable, "-m", "download_sorter", *cli_args]
+
+
+def _working_dir() -> Path:
+    if is_frozen():
+        return Path(executable_path()).resolve().parent
+    return PROJECT_ROOT
+
+
 def render_systemd_unit(
     config: SorterConfig,
     config_path: Path | None = None,
@@ -81,15 +104,16 @@ def render_systemd_unit(
 ) -> str:
     """Render a systemd user unit file for persistent background sorting."""
     exec_start = " ".join(shlex.quote(arg) for arg in _sorter_args(config, config_path=config_path, dry_run=dry_run))
+    env_line = "" if is_frozen() else f'Environment="PYTHONPATH={_src_dir()}"\n'
     return (
         "[Unit]\n"
-        "Description=Download Sorter Background Daemon\n"
+        "Description=AutoSort Background File Organizer\n"
         "After=default.target\n"
         "\n"
         "[Service]\n"
         "Type=simple\n"
-        f"WorkingDirectory={PROJECT_ROOT}\n"
-        f'Environment="PYTHONPATH={_src_dir()}"\n'
+        f"WorkingDirectory={_working_dir()}\n"
+        f"{env_line}"
         f"ExecStart={exec_start}\n"
         "Restart=on-failure\n"
         "RestartSec=10\n"
@@ -107,12 +131,15 @@ def render_xdg_desktop(
     """Render an XDG autostart .desktop entry as a fallback on Linux desktops."""
     args = _sorter_args(config, config_path=config_path, dry_run=dry_run)
     inner = " ".join(shlex.quote(a) for a in args)
-    exec_line = f'sh -c "PYTHONPATH={shlex.quote(str(_src_dir()))} exec {inner}"'
+    if is_frozen():
+        exec_line = inner
+    else:
+        exec_line = f'sh -c "PYTHONPATH={shlex.quote(str(_src_dir()))} exec {inner}"'
     return (
         "[Desktop Entry]\n"
         "Type=Application\n"
-        "Name=Download Sorter\n"
-        "Comment=Automatically sort downloaded files into subfolders\n"
+        "Name=AutoSort\n"
+        "Comment=Automatically organize selected folders into subfolders\n"
         f"Exec={exec_line}\n"
         "Terminal=false\n"
         "X-GNOME-Autostart-enabled=true\n"
@@ -130,6 +157,15 @@ def render_launchd_plist(
         for arg in _sorter_args(config, config_path=config_path, dry_run=dry_run)
     )
     log_dir = xml_escape(str(config.state_dir))
+    env_block = ""
+    if not is_frozen():
+        env_block = (
+            "  <key>EnvironmentVariables</key>\n"
+            "  <dict>\n"
+            "    <key>PYTHONPATH</key>\n"
+            f"    <string>{xml_escape(str(_src_dir()))}</string>\n"
+            "  </dict>\n\n"
+        )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"\n'
@@ -145,14 +181,9 @@ def render_launchd_plist(
         "  </array>\n"
         "\n"
         "  <key>WorkingDirectory</key>\n"
-        f"  <string>{xml_escape(str(PROJECT_ROOT))}</string>\n"
+        f"  <string>{xml_escape(str(_working_dir()))}</string>\n"
         "\n"
-        "  <key>EnvironmentVariables</key>\n"
-        "  <dict>\n"
-        "    <key>PYTHONPATH</key>\n"
-        f"    <string>{xml_escape(str(_src_dir()))}</string>\n"
-        "  </dict>\n"
-        "\n"
+        f"{env_block}"
         "  <key>RunAtLoad</key>\n"
         "  <true/>\n"
         "\n"
@@ -169,6 +200,48 @@ def render_launchd_plist(
     )
 
 
+def render_windows_register_script(
+    config: SorterConfig,
+    config_path: Path | None = None,
+    dry_run: bool = False,
+) -> str:
+    """Render a PowerShell script to register and start the Windows Scheduled Task."""
+    cli_args = _sorter_cli_args(config, config_path=config_path, dry_run=dry_run)
+    quoted_cli_args = " ".join(
+        f'"{arg.replace(chr(34), chr(96) + chr(34))}"' if (" " in arg or "\t" in arg) else arg
+        for arg in cli_args
+    )
+    work_dir = _ps_quote(str(_working_dir()))
+    task_name = _ps_quote(WINDOWS_TASK_NAME)
+
+    if is_frozen():
+        exe = _ps_quote(executable_path())
+        action_line = (
+            f"$Action = New-ScheduledTaskAction -Execute {exe} "
+            f"-Argument {_ps_quote(quoted_cli_args)} -WorkingDirectory {work_dir}; "
+        )
+    else:
+        src_dir = _ps_quote(str(_src_dir()))
+        args_literal = _ps_quote(f"-m download_sorter {quoted_cli_args}")
+        action_line = (
+            f"$SrcDir = {src_dir}; "
+            f"$ArgsList = {args_literal}; "
+            "$Python = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source; "
+            "if (-not $Python) { $Python = (Get-Command python.exe).Source }; "
+            '$EnvWrap = "set `"PYTHONPATH=$SrcDir`"&& `"$Python`" $ArgsList"; '
+            f"$Action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument \"/c `\"$EnvWrap`\"\" -WorkingDirectory {work_dir}; "
+        )
+
+    return (
+        "$ErrorActionPreference = 'Stop'; "
+        f"{action_line}"
+        "$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; "
+        "$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; "
+        f"Register-ScheduledTask -TaskName {task_name} -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null; "
+        f"Start-ScheduledTask -TaskName {task_name}"
+    )
+
+
 def _has_systemctl_user() -> bool:
     if not shutil.which("systemctl"):
         return False
@@ -176,19 +249,22 @@ def _has_systemctl_user() -> bool:
         ["systemctl", "--user", "status"],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        env=clean_subprocess_env(),
         check=False,
     )
-    # 0 = running, 1 = degraded (still usable systemd user instance)
     return res.returncode in (0, 1)
 
 
 def get_autostart_status() -> AutostartStatus:
     """Inspect whether persistent auto-start is enabled on the current OS."""
+    env = clean_subprocess_env()
     if os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         res = subprocess.run(
             ["schtasks", "/Query", "/TN", WINDOWS_TASK_NAME],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
             check=False,
         )
         enabled = res.returncode == 0
@@ -216,6 +292,7 @@ def get_autostart_status() -> AutostartStatus:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             text=True,
+            env=env,
             check=False,
         )
         state = res.stdout.strip()
@@ -251,26 +328,16 @@ def enable_autostart(
 ) -> AutostartStatus:
     """Persist settings, register auto-start on login/reboot, and start immediately."""
     save_settings(config, config_path=config_path, dry_run=dry_run)
+    env = clean_subprocess_env()
 
     if os.name == "nt":
-        ps_cmd = (
-            f"$ProjectDir = '{PROJECT_ROOT}'; "
-            f"$SrcDir = '{_src_dir()}'; "
-            f"$Python = (Get-Command pythonw.exe -ErrorAction SilentlyContinue).Source; "
-            f"if (-not $Python) {{ $Python = (Get-Command python.exe).Source }}; "
-            f"$ArgsList = '-m download_sorter start --dir \"{config.target_dir}\" "
-            f"--interval {config.interval_seconds} --state-dir \"{config.state_dir}\" --no-console'; "
-            f"$EnvWrap = \"set PYTHONPATH=$SrcDir&& `\"$Python`\" $ArgsList\"; "
-            f"$Action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument \"/c `\"$EnvWrap`\"\" -WorkingDirectory $ProjectDir; "
-            f"$Trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; "
-            f"$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable; "
-            f"Register-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}' -Action $Action -Trigger $Trigger -Settings $Settings -Force | Out-Null; "
-            f"Start-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}'"
-        )
+        ps_cmd = render_windows_register_script(config, config_path=config_path, dry_run=dry_run)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         res = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
             capture_output=True,
             text=True,
+            creationflags=creationflags,
             check=False,
         )
         if res.returncode != 0:
@@ -294,12 +361,14 @@ def enable_autostart(
             ["launchctl", "unload", "-w", str(plist_path)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
             check=False,
         )
         res = subprocess.run(
             ["launchctl", "load", "-w", str(plist_path)],
             capture_output=True,
             text=True,
+            env=env,
             check=False,
         )
         if res.returncode != 0:
@@ -311,9 +380,7 @@ def enable_autostart(
             detail="LaunchAgent enabled and started",
         )
 
-    # Linux: prefer systemd --user so it restarts on failure and survives reboots cleanly.
     if _has_systemctl_user():
-        # Stop any manually spawned daemon first so systemd owns the single instance.
         stop_background_process(config.pid_file)
         service_path = _systemd_service_path()
         service_path.parent.mkdir(parents=True, exist_ok=True)
@@ -321,16 +388,16 @@ def enable_autostart(
             render_systemd_unit(config, config_path=config_path, dry_run=dry_run),
             encoding="utf-8",
         )
-        subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], env=env, check=True)
         res = subprocess.run(
             ["systemctl", "--user", "enable", "--now", SERVICE_NAME],
             capture_output=True,
             text=True,
+            env=env,
             check=False,
         )
         if res.returncode != 0:
             raise RuntimeError(f"Failed to enable systemd service: {res.stderr.strip() or res.stdout.strip()}")
-        # Remove any stale XDG desktop fallback if systemd succeeded.
         desktop_path = _xdg_desktop_path()
         if desktop_path.is_file():
             desktop_path.unlink(missing_ok=True)
@@ -341,7 +408,6 @@ def enable_autostart(
             detail=f"Enabled and started {SERVICE_NAME}",
         )
 
-    # Fallback: XDG autostart desktop file + immediate background daemon launch.
     desktop_path = _xdg_desktop_path()
     desktop_path.parent.mkdir(parents=True, exist_ok=True)
     desktop_path.write_text(
@@ -349,7 +415,12 @@ def enable_autostart(
         encoding="utf-8",
     )
     try:
-        pid = start_background_process(config, config_path=config_path, dry_run=dry_run)
+        pid = start_background_process(
+            config,
+            config_path=config_path,
+            dry_run=dry_run,
+            use_saved_settings=True,
+        )
         detail = f"XDG autostart enabled and started (PID {pid})"
     except RuntimeError as exc:
         detail = f"XDG autostart enabled ({exc})"
@@ -363,16 +434,22 @@ def enable_autostart(
 
 def disable_autostart(state_dir: Path | None = None) -> AutostartStatus:
     """Disable auto-start on login/reboot and stop any running daemon."""
-    from .config import DEFAULT_STATE_DIR
-
     resolved_state_dir = (Path(state_dir) if state_dir else DEFAULT_STATE_DIR).expanduser().resolve()
     pid_file = resolved_state_dir / "download-sorter.pid"
+    env = clean_subprocess_env()
 
     if os.name == "nt":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         subprocess.run(
-            ["powershell", "-NoProfile", "-Command", f"Unregister-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"],
+            [
+                "powershell",
+                "-NoProfile",
+                "-Command",
+                f"Unregister-ScheduledTask -TaskName {_ps_quote(WINDOWS_TASK_NAME)} -Confirm:$false -ErrorAction SilentlyContinue",
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=creationflags,
             check=False,
         )
         stop_background_process(pid_file)
@@ -390,6 +467,7 @@ def disable_autostart(state_dir: Path | None = None) -> AutostartStatus:
                 ["launchctl", "unload", "-w", str(plist_path)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                env=env,
                 check=False,
             )
             plist_path.unlink(missing_ok=True)
@@ -401,19 +479,19 @@ def disable_autostart(state_dir: Path | None = None) -> AutostartStatus:
             detail="LaunchAgent unloaded and removed",
         )
 
-    # Linux
     service_path = _systemd_service_path()
     if shutil.which("systemctl"):
         subprocess.run(
             ["systemctl", "--user", "disable", "--now", SERVICE_NAME],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
             check=False,
         )
     if service_path.is_file():
         service_path.unlink(missing_ok=True)
         if shutil.which("systemctl"):
-            subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], env=env, check=False)
 
     desktop_path = _xdg_desktop_path()
     if desktop_path.is_file():

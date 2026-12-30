@@ -1,3 +1,4 @@
-"""Download Sorter — automated background file organizer."""
+"""AutoSort — cross-platform automated multi-folder file organizer."""
 
-__version__ = "1.0.0"
+APP_NAME = "AutoSort"
+__version__ = "2.0.0"

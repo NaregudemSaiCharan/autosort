@@ -53,5 +53,8 @@
   "ignore_names": [
     ".DS_Store", "Thumbs.db", "desktop.ini"
   ],
+  "ignore_patterns": [
+    "~$*", ".~lock.*#"
+  ],
   "min_file_age_seconds": 5
 }

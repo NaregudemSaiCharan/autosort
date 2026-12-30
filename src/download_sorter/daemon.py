@@ -1,4 +1,4 @@
-"""Daemon thread scheduler and background process management."""
+"""Daemon thread scheduler and cross-platform background process management."""
 
 from __future__ import annotations
 
@@ -7,14 +7,16 @@ import logging
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
-from .config import SorterConfig
-from .organizer import sort_downloads
+from . import APP_NAME
+from .config import SorterConfig, load_config
+from .history import set_next_run_timestamp
+from .organizer import sort_all_folders
+from .runtime import build_self_command, send_notification
 
 logger = logging.getLogger("download_sorter")
 
@@ -46,30 +48,71 @@ def configure_logging(log_file: Path, verbose: bool = False, to_console: bool = 
 
 
 class DownloadSorterDaemon:
-    """Runs sort_downloads() immediately and then once every interval_seconds on a daemon thread."""
+    """Runs sorting immediately and then once every interval_seconds on a daemon thread."""
 
-    def __init__(self, config: SorterConfig, dry_run: bool = False) -> None:
+    def __init__(
+        self,
+        config: SorterConfig,
+        dry_run: bool = False,
+        use_saved_settings: bool = False,
+        config_path: Path | None = None,
+    ) -> None:
         self.config = config
         self.dry_run = dry_run
+        self.use_saved_settings = use_saved_settings
+        self.config_path = config_path
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
+    def _active_config(self) -> SorterConfig:
+        if not self.use_saved_settings:
+            return self.config
+        try:
+            refreshed = load_config(
+                config_path=self.config_path,
+                state_dir=self.config.state_dir,
+                use_saved_settings=True,
+            )
+            return refreshed
+        except Exception as exc:
+            logger.warning("Failed to reload saved settings; using previous config: %s", exc)
+            return self.config
+
     def _run_loop(self) -> None:
         logger.info(
-            "Daemon thread started: watching '%s' every %d seconds (dry_run=%s)",
-            self.config.target_dir,
+            "Daemon thread started: watching %d folder(s) every %d seconds (dry_run=%s, reload=%s)",
+            len(self.config.enabled_folders()),
             self.config.interval_seconds,
             self.dry_run,
+            self.use_saved_settings,
         )
         while not self._stop_event.is_set():
+            active = self._active_config()
+            self.config = active
             try:
-                sort_downloads(self.config, dry_run=self.dry_run)
+                report = sort_all_folders(active, dry_run=self.dry_run)
+                total_changed = len(report.moved) + len(report.duplicates)
+                if active.notify_on_sort and not self.dry_run and total_changed > 0:
+                    send_notification(
+                        f"{APP_NAME} Organized Files",
+                        f"Sorted {total_changed} file(s) across {len(active.enabled_folders())} folder(s).",
+                    )
             except Exception:
                 logger.exception("Unhandled error during sorting pass")
 
-            # Wait responsively until next interval or stop signal.
-            self._stop_event.wait(self.config.interval_seconds)
+            next_run = time.time() + active.interval_seconds
+            try:
+                set_next_run_timestamp(active.stats_file, next_run)
+            except OSError:
+                pass
 
+            # Wait responsively until next interval or stop signal.
+            self._stop_event.wait(active.interval_seconds)
+
+        try:
+            set_next_run_timestamp(self.config.stats_file, None)
+        except OSError:
+            pass
         logger.info("Daemon thread stopped.")
 
     def start(self) -> None:
@@ -166,40 +209,43 @@ def start_background_process(
     config: SorterConfig,
     config_path: Path | None = None,
     dry_run: bool = False,
+    use_saved_settings: bool = False,
 ) -> int:
-    """Spawn a detached background process running the sorter daemon."""
+    """Spawn a detached background process running the sorter daemon (source or frozen)."""
     existing = read_pid(config.pid_file)
     if existing is not None:
-        raise RuntimeError(f"Download sorter is already running (PID {existing}).")
+        raise RuntimeError(f"AutoSort is already running (PID {existing}).")
 
     config.state_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        sys.executable,
-        "-m",
-        "download_sorter",
+    cli_args = [
         "start",
-        "--dir",
-        str(config.target_dir),
-        "--interval",
-        str(config.interval_seconds),
         "--state-dir",
         str(config.state_dir),
         "--no-console",
     ]
-    if config_path is not None:
-        cmd.extend(["--config", str(config_path)])
-    if dry_run:
-        cmd.append("--dry-run")
+    if use_saved_settings:
+        cli_args.append("--use-saved-settings")
+    else:
+        assert config.folders is not None
+        for folder in config.folders:
+            if folder.enabled:
+                cli_args.extend(["--dir", str(folder.path)])
+        cli_args.extend(["--interval", str(config.interval_seconds)])
 
-    env = os.environ.copy()
-    src_dir = str(Path(__file__).resolve().parents[1])
-    existing_pp = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing_pp}" if existing_pp else src_dir
+    if config_path is not None:
+        cli_args.extend(["--config", str(Path(config_path).expanduser().resolve())])
+    if dry_run:
+        cli_args.append("--dry-run")
+
+    cmd, env, cwd = build_self_command(cli_args)
 
     popen_kwargs: dict[str, object] = {
         "stdin": subprocess.DEVNULL,
         "env": env,
     }
+    if cwd is not None:
+        popen_kwargs["cwd"] = str(cwd)
+
     if os.name == "nt":
         creationflags = (
             getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
@@ -244,3 +290,19 @@ def stop_background_process(pid_file: Path) -> bool:
     while time.time() < deadline and is_pid_running(pid):
         time.sleep(0.05)
     return True
+
+
+def restart_background_process(
+    config: SorterConfig,
+    config_path: Path | None = None,
+    dry_run: bool = False,
+    use_saved_settings: bool = True,
+) -> int:
+    """Stop any running background daemon and start a fresh one."""
+    stop_background_process(config.pid_file)
+    return start_background_process(
+        config,
+        config_path=config_path,
+        dry_run=dry_run,
+        use_saved_settings=use_saved_settings,
+    )
