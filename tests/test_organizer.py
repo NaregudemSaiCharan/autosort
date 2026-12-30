@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import json
+import logging
 import os
 import sys
 import tempfile
@@ -65,6 +66,13 @@ class TestOrganizer(unittest.TestCase):
         self.state_dir = self.tmp_dir / "state"
 
     def tearDown(self) -> None:
+        logger = logging.getLogger("download_sorter")
+        for handler in list(logger.handlers):
+            try:
+                handler.close()
+            except OSError:
+                pass
+            logger.removeHandler(handler)
         self._tmp.cleanup()
 
     def _create_file(

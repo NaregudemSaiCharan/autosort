@@ -25,6 +25,11 @@ def configure_logging(log_file: Path, verbose: bool = False, to_console: bool = 
     """Configure rotating file logging (and optional console output)."""
     log_file.parent.mkdir(parents=True, exist_ok=True)
     logger.setLevel(logging.DEBUG if verbose else logging.INFO)
+    for existing in list(logger.handlers):
+        try:
+            existing.close()
+        except OSError:
+            pass
     logger.handlers.clear()
 
     formatter = logging.Formatter(
